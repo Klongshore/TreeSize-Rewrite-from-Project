@@ -1,0 +1,12 @@
+[package]
+name = "whats-eating-my-drive"
+version = "0.1.0"
+edition = "2021"
+description = "WhatsEatingMyDrive lists the files and folders on a drive by size, so you can see what is taking up space."
+readme = "README.md"
+
+[[bin]]
+name = "whats-eating-my-drive"
+path = "src/main.rs"
+
+[dependencies]
