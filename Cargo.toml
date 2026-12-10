@@ -1,0 +1,23 @@
+[package]
+name = "whats-eating-my-drive"
+version = "0.1.0"
+edition = "2021"
+description = "WhatsEatingMyDrive: fast disk space viewer for Windows (reads the NTFS MFT directly)"
+
+[dependencies]
+rayon = "1.12"
+
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
+egui_extras = "0.38"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = true
+
+[[bin]]
+name = "WhatsEatingMyDrive"
+path = "src/main.rs"
