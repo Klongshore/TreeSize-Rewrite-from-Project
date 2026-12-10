@@ -1,0 +1,75 @@
+name: Build and test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: rustup update stable && rustup default stable
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Unit tests
+        run: cargo test --release
+
+      # GitHub's Windows runners run as administrator on an NTFS C: drive with a
+      # change journal, so this exercises the real fast path end to end.
+      - name: Real drive test (full MFT read, then incremental update from the change journal)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path 'target\release\WhatsEatingMyDrive.exe').Path
+          $dir = 'C:\wemd-test'
+
+          function Scan([string[]]$extra) {
+            $argv = @('--cli', 'C:', '--depth', '1', '--top', '8', '--find', $dir) + $extra
+            $p = Start-Process $exe -ArgumentList $argv -Wait -NoNewWindow -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+            $text = Get-Content out.txt -Raw
+            Write-Host $text
+            if ($p.ExitCode -ne 0) { Get-Content err.txt; throw "scan failed with exit code $($p.ExitCode)" }
+            if ($text -notmatch 'FOUND size=(\d+) files=(\d+)') { throw "test folder not found in scan" }
+            [pscustomobject]@{ Size = [int64]$Matches[1]; Files = [int64]$Matches[2]; Text = $text }
+          }
+          function Expected {
+            $f = Get-ChildItem $dir -Recurse -File -Force
+            [pscustomobject]@{ Size = [int64](($f | Measure-Object Length -Sum).Sum); Files = [int64]$f.Count }
+          }
+          function Check($label, $got) {
+            $want = Expected
+            Write-Host "$label -> scanned: $($got.Size) bytes / $($got.Files) files; expected: $($want.Size) / $($want.Files)"
+            if ($got.Size -ne $want.Size -or $got.Files -ne $want.Files) { throw "$label does not match the real folder" }
+          }
+
+          New-Item -ItemType Directory $dir | Out-Null
+          1..300 | ForEach-Object { [IO.File]::WriteAllBytes("$dir\file$_.bin", (New-Object byte[] (1000 * $_))) }
+
+          $r = Scan @('--full')
+          if ($r.Text -notmatch 'Method:\s+MFT full read') { throw "expected a full MFT read" }
+          Check 'Full scan' $r
+
+          # Change things: delete, add in a new subfolder, grow a file, rename and move one.
+          1..40 | ForEach-Object { Remove-Item "$dir\file$_.bin" }
+          New-Item -ItemType Directory "$dir\sub\deeper" | Out-Null
+          1..25 | ForEach-Object { [IO.File]::WriteAllBytes("$dir\sub\deeper\new$_.dat", (New-Object byte[] 70000)) }
+          [IO.File]::AppendAllText("$dir\file100.bin", ('x' * 123456))
+          Move-Item "$dir\file200.bin" "$dir\sub\renamed.bin"
+
+          $r = Scan @()
+          if ($r.Text -notmatch 'Method:\s+Incremental') { throw "expected an incremental update" }
+          Check 'Incremental scan' $r
+
+          $r = Scan @('--full')
+          Check 'Full rescan' $r
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WhatsEatingMyDrive
+          path: target/release/WhatsEatingMyDrive.exe
